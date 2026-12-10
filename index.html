@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<title>相片 Caption vs 路徑清單比對工具</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 20px; background: #f5f5f5; color: #202124; }
+  .container { max-width: 1300px; margin: 0 auto; background: white; padding: 24px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.08); }
+  h1 { color: #1a73e8; margin-top: 0; }
+  h2 { color: #3c4043; border-bottom: 1px solid #eee; padding-bottom: 6px; }
+  .section { margin-bottom: 28px; padding: 16px; background: #fafafa; border-radius: 8px; }
+  .dropzone, textarea { width: 100%; box-sizing: border-box; }
+  .dropzone { border: 2px dashed #ccc; border-radius: 8px; padding: 30px; text-align: center; background: white; cursor: pointer; }
+  .dropzone.dragover { border-color: #1a73e8; background: #e8f0fe; }
+  textarea { height: 140px; font-family: monospace; font-size: 13px; padding: 10px; border: 1px solid #ddd; border-radius: 6px; }
+  button { background: #1a73e8; color: white; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-size: 15px; margin-right: 8px; }
+  button:hover { background: #1557b0; }
+  button.secondary { background: #34a853; }
+  button.secondary:hover { background: #2d8f47; }
+  button.warn { background: #ea4335; }
+  .stats { display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }
+  .stat { background: #e8f0fe; padding: 14px 20px; border-radius: 8px; text-align: center; min-width: 140px; }
+  .stat.ok { background: #e6f4ea; }
+  .stat.warn { background: #fce8e6; }
+  .stat-num { font-size: 26px; font-weight: bold; }
+  .stat.ok .stat-num { color: #137333; }
+  .stat.warn .stat-num { color: #c5221f; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  th { background: #1a73e8; color: white; padding: 8px 10px; text-align: left; position: sticky; top: 0; }
+  td { padding: 6px 10px; border-bottom: 1px solid #eee; word-break: break-all; }
+  tr:hover { background: #f1f3f4; }
+  .scroll { max-height: 420px; overflow: auto; border: 1px solid #ddd; border-radius: 6px; }
+  .progress { display: none; margin: 12px 0; }
+  .progress-bar { height: 6px; background: #e0e0e0; border-radius: 3px; }
+  .progress-fill { height: 100%; background: #1a73e8; width: 0%; transition: width 0.3s; }
+  .note { font-size: 13px; color: #5f6368; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>相片 Caption vs 路徑清單比對工具</h1>
+  <p>上傳 Word 檔提取 caption，貼上或上傳路徑清單，自動比對兩邊是否一致。</p>
+
+  <div class="section">
+    <h2>1. 上傳 Photographic Record (.docx)</h2>
+    <div class="dropzone" id="docxZone">
+      <p>拖放或點擊選擇 .docx 檔案</p>
+      <input type="file" id="docxInput" accept=".docx">
+    </div>
+    <div class="progress" id="docxProgress">
+      <p id="docxProgressText">處理中...</p>
+      <div class="progress-bar"><div class="progress-fill" id="docxFill"></div></div>
+    </div>
+    <p id="docxStatus" class="note"></p>
+  </div>
+
+  <div class="section">
+    <h2>2. 貼上路徑清單（或上傳 .txt）</h2>
+    <p class="note">可直接貼上完整路徑，或純檔名。工具會自動提取檔名並去除 .jpg / .JPG 副檔名。</p>
+    <textarea id="pathText" placeholder='貼上路徑，例如：
+"R:\...\TG-T0001_Crown.jpg"
+"R:\...\TG-T0001_Tag.jpg"
+...'></textarea>
+    <div style="margin-top:10px;">
+      <button onclick="document.getElementById('pathFile').click()">上傳路徑文字檔</button>
+      <input type="file" id="pathFile" accept=".txt,.csv">
+      <button class="secondary" onclick="parsePaths()">解析路徑清單</button>
+    </div>
+    <p id="pathStatus" class="note"></p>
+  </div>
+
+  <div class="section">
+    <button onclick="compare()" style="font-size:16px;padding:12px 28px;">開始比對</button>
+    <button class="secondary" onclick="exportDiff()">下載差異報告</button>
+  </div>
+
+  <div id="results" style="display:none;">
+    <div class="stats" id="stats"></div>
+
+    <h2>在路徑清單中，但 Word caption 沒有</h2>
+    <div class="scroll"><table><thead><tr><th>檔名（無副檔名）</th></tr></thead><tbody id="missingInDoc"></tbody></table></div>
+
+    <h2 style="margin-top:30px;">在 Word caption 中，但路徑清單沒有</h2>
+    <div class="scroll"><table><thead><tr><th>Caption 描述</th></tr></thead><tbody id="missingInPaths"></tbody></table></div>
+
+    <h2 style="margin-top:30px;">匹配項目（前 100 筆）</h2>
+    <div class="scroll"><table><thead><tr><th>項目</th></tr></thead><tbody id="matched"></tbody></table></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+let docxCaptions = new Set();   // normalized names from Word
+let pathNames = new Set();      // normalized names from paths
+let rawDocxCaptions = [];
+let rawPathNames = [];
+
+// ===== DOCX Handling =====
+const docxZone = document.getElementById('docxZone');
+const docxInput = document.getElementById('docxInput');
+docxZone.onclick = () => docxInput.click();
+docxZone.ondragover = e => { e.preventDefault(); docxZone.classList.add('dragover'); };
+docxZone.ondragleave = () => docxZone.classList.remove('dragover');
+docxZone.ondrop = e => { e.preventDefault(); docxZone.classList.remove('dragover'); if (e.dataTransfer.files[0]) processDocx(e.dataTransfer.files[0]); };
+docxInput.onchange = e => { if (e.target.files[0]) processDocx(e.target.files[0]); };
+
+async function processDocx(file) {
+  const prog = document.getElementById('docxProgress');
+  const fill = document.getElementById('docxFill');
+  const text = document.getElementById('docxProgressText');
+  const status = document.getElementById('docxStatus');
+  prog.style.display = 'block';
+  text.textContent = '讀取檔案...';
+  fill.style.width = '20%';
+
+  try {
+    const buf = await file.arrayBuffer();
+    text.textContent = '解壓中...';
+    fill.style.width = '40%';
+    const zip = await JSZip.loadAsync(buf);
+    const xmlFile = zip.file('word/document.xml');
+    if (!xmlFile) throw new Error('找不到 document.xml');
+    const xmlText = await xmlFile.async('text');
+    fill.style.width = '70%';
+    text.textContent = '解析 caption...';
+
+    const parser = new DOMParser();
+    const xml = parser.parseFromString(xmlText, 'application/xml');
+    const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const tables = xml.getElementsByTagNameNS(ns, 'tbl');
+    const captions = [];
+    const seen = new Set();
+
+    for (let t of tables) {
+      for (let row of t.getElementsByTagNameNS(ns, 'tr')) {
+        for (let cell of row.getElementsByTagNameNS(ns, 'tc')) {
+          let cellText = '';
+          for (let n of cell.getElementsByTagNameNS(ns, 't')) cellText += n.textContent;
+          cellText = cellText.trim().replace(/\s+/g, ' ');
+          if (/^\d+:/.test(cellText) && !seen.has(cellText)) {
+            captions.push(cellText);
+            seen.add(cellText);
+          }
+        }
+      }
+    }
+
+    rawDocxCaptions = captions;
+    docxCaptions = new Set(captions.map(normalizeCaption));
+    status.textContent = `已提取 ${captions.length} 個 caption`;
+    fill.style.width = '100%';
+    setTimeout(() => prog.style.display = 'none', 600);
+  } catch (e) {
+    status.textContent = '錯誤：' + e.message;
+    fill.style.width = '0%';
+    alert(e.message);
+  }
+}
+
+function normalizeCaption(cap) {
+  // "1: TG-T0001_Crown" -> "TG-T0001_Crown"
+  const m = cap.match(/^\d+:\s*(.+)/);
+  let name = m ? m[1] : cap;
+  return normalizeName(name);
+}
+
+function normalizeName(name) {
+  return name
+    .replace(/\.(jpg|jpeg|png|JPG|JPEG|PNG)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+// ===== Path Handling =====
+document.getElementById('pathFile').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { document.getElementById('pathText').value = r.result; parsePaths(); };
+  r.readAsText(f);
+};
+
+function parsePaths() {
+  const text = document.getElementById('pathText').value;
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const names = [];
+  for (let line of lines) {
+    // Remove quotes
+    line = line.replace(/^["']|["']$/g, '');
+    // Extract filename
+    const parts = line.split(/[\\/]/);
+    let fname = parts[parts.length - 1] || line;
+    if (/\.(jpg|jpeg|png)$/i.test(fname)) {
+      names.push(fname);
+    }
+  }
+  rawPathNames = names;
+  pathNames = new Set(names.map(normalizeName));
+  document.getElementById('pathStatus').textContent = `已解析 ${names.length} 個相片檔名`;
+}
+
+// ===== Comparison =====
+function compare() {
+  if (docxCaptions.size === 0) { alert('請先上傳並處理 .docx 檔案'); return; }
+  if (pathNames.size === 0) { alert('請先貼上或上傳路徑清單並解析'); return; }
+
+  const onlyInPaths = [];
+  const onlyInDocx = [];
+  const matched = [];
+
+  for (let n of pathNames) {
+    if (!docxCaptions.has(n)) onlyInPaths.push(n);
+    else matched.push(n);
+  }
+  for (let n of docxCaptions) {
+    if (!pathNames.has(n)) onlyInDocx.push(n);
+  }
+
+  // Display
+  document.getElementById('results').style.display = 'block';
+  const stats = document.getElementById('stats');
+  stats.innerHTML = `
+    <div class="stat ${onlyInPaths.length===0 && onlyInDocx.length===0 ? 'ok' : 'warn'}">
+      <div class="stat-num">${onlyInPaths.length}</div><div>路徑有但 Caption 沒有</div>
+    </div>
+    <div class="stat ${onlyInDocx.length===0 ? 'ok' : 'warn'}">
+      <div class="stat-num">${onlyInDocx.length}</div><div>Caption 有但路徑沒有</div>
+    </div>
+    <div class="stat ok">
+      <div class="stat-num">${matched.length}</div><div>匹配</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">${pathNames.size}</div><div>路徑清單總數</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num">${docxCaptions.size}</div><div>Caption 總數</div>
+    </div>
+  `;
+
+  document.getElementById('missingInDoc').innerHTML = onlyInPaths.map(n => `<tr><td>${escapeHtml(n)}</td></tr>`).join('') || '<tr><td>（無）</td></tr>';
+  document.getElementById('missingInPaths').innerHTML = onlyInDocx.map(n => `<tr><td>${escapeHtml(n)}</td></tr>`).join('') || '<tr><td>（無）</td></tr>';
+  document.getElementById('matched').innerHTML = matched.slice(0, 100).map(n => `<tr><td>${escapeHtml(n)}</td></tr>`).join('') + (matched.length > 100 ? `<tr><td>... 另有 ${matched.length-100} 筆</td></tr>` : '');
+
+  // Store for export
+  window.diffResult = { onlyInPaths, onlyInDocx, matched };
+}
+
+function exportDiff() {
+  if (!window.diffResult) { alert('請先執行比對'); return; }
+  const { onlyInPaths, onlyInDocx, matched } = window.diffResult;
+  let txt = '=== 路徑有但 Caption 沒有 ===\n';
+  txt += onlyInPaths.join('\n') || '（無）';
+  txt += '\n\n=== Caption 有但路徑沒有 ===\n';
+  txt += onlyInDocx.join('\n') || '（無）';
+  txt += `\n\n=== 匹配數量: ${matched.length} ===\n`;
+  const blob = new Blob([txt], {type:'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'photo_caption_diff.txt';
+  a.click();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&').replace(/</g,'<').replace(/>/g,'>');
+}
+</script>
+</body>
+</html>
